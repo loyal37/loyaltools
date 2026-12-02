@@ -37,6 +37,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import bpy
 import numpy
@@ -90,6 +91,55 @@ def _same_meshes(mod_a, mod_b):
     for name in names:
         with open(os.path.join(meshes_a, name), "rb") as a, open(os.path.join(meshes_b, name), "rb") as b:
             assert a.read() == b.read(), name
+
+
+def _check_two_bone_blend(tree, by_ib, body, hair, zms):
+    from LoyalTools.ui.universal.zzmi_merged_export import ZZMIMergedSkeletonExport
+
+    bpy.context.scene.global_properties.zzz_merged_same_frame = True
+    first, second = (by_ib[hair]["vg_map"][str(index)] for index in (0, 1))
+    external_bone = by_ib[body]["vg_offset"]
+    for index_format, index_dtype in (("R32G32_UINT", "<u4"), ("R32G32_SINT", "<i4")):
+        vertex_type = numpy.dtype([("weights", "<f4", 2), ("indices", index_dtype, 2)])
+        rows = numpy.array([
+            ((0.6, 0.2), (first, second)),
+            ((0.5, 0.0), (second, external_bone)),
+            ((0.0, 0.0), (2048, 2048)),
+        ], dtype=vertex_type)
+        elements = [
+            SimpleNamespace(Category="Position", SemanticName=name, SemanticIndex=0, Format=fmt, ByteWidth=width)
+            for (name, fmt), width in zip(zms.SKIN_POSITION_LAYOUT, (12, 12, 16))
+        ] + [
+            SimpleNamespace(Category="Blend", SemanticName="BLENDWEIGHTS", SemanticIndex=0,
+                            Format="R32G32_FLOAT", ByteWidth=8),
+            SimpleNamespace(Category="Blend", SemanticName="BLENDINDICES", SemanticIndex=0,
+                            Format=index_format, ByteWidth=8),
+        ]
+        draw = SimpleNamespace(
+            draw_ib=hair,
+            d3d11GameType=SimpleNamespace(D3D11ElementList=elements, CategoryStrideDict={"Blend": 16}),
+            category_buffer_dict={"Blend": rows.view(numpy.uint8)},
+        )
+        blueprint = SimpleNamespace(_tree=tree)
+        exporter = ZZMIMergedSkeletonExport(blueprint, [draw])
+        exporter.prepare_blend_buffers()
+        local = draw.category_buffer_dict["Blend"].view(vertex_type)
+        assert local.nbytes == rows.nbytes
+        numpy.testing.assert_allclose(local["weights"], [(0.75, 0.25), (1.0, 0.0), (0.0, 0.0)])
+        numpy.testing.assert_array_equal(local["indices"], [(0, 1), (1, 0), (0, 0)])
+        assert exporter.modes[hair] == "local" and exporter.same_frame
+        assert not exporter.foreign_slots[hair]
+
+        rows["indices"][0, 1] = external_bone
+        draw.category_buffer_dict["Blend"] = rows.view(numpy.uint8)
+        exporter = ZZMIMergedSkeletonExport(blueprint, [draw])
+        exporter.prepare_blend_buffers()
+        merged = draw.category_buffer_dict["Blend"].view(vertex_type)
+        numpy.testing.assert_array_equal(merged["weights"], local["weights"])
+        assert tuple(merged["indices"][0]) == (by_ib[hair]["vg_offset"], external_bone)
+        assert exporter.foreign_slots[hair] == {external_bone}
+        assert exporter.modes[hair] == "merged" and not exporter.same_frame
+        assert not exporter.same_frame_ibs
 
 
 def _check_delay_frame(ini_text, zms, profile, parts, pool_total, placed):
@@ -572,6 +622,7 @@ def main():
 
         # 2b. the same blueprint, uniform one-frame delay: every part reads its own previous bones
         by_ib = zms.get_component_by_ib(profile)
+        _check_two_bone_blend(tree, by_ib, ib["body"], ib["hair"], zms)
         face_component = by_ib[ib["face"]]
         delayed_layout = zms.delayed_pool_layout(profile, [face_component["component_id"]])
         pool_total = profile["bones_count"] + face_component["palette_bone_count"]

@@ -25,7 +25,7 @@ LOD-checked native bone source. See the [authoring guide](docs/efmi-animation.md
 
 ## Installation
 
-1. Open [GitHub Releases](https://github.com/loyal37/loyaltools/releases) and download the attached file named `LoyalTools-vX.Y.Z-Blender.zip`.
+1. Open [GitHub Releases](https://github.com/loyal37/loyaltools/releases) and download `LoyalTools-v1.8.3-Blender.zip` from the release assets.
 2. Do not extract the archive. In Blender, open **Edit → Preferences → Add-ons**, choose **Install from Disk**, and select the ZIP file.
 3. Enable `LoyalTools` after installation.
 
@@ -118,6 +118,8 @@ The existing LoyalTools template and resource filenames are retained. Texture bi
 This initial integration does not adapt material-switch post-processing nodes, collect separate LOD fingerprints, or upgrade old workspace metadata. A Slot mark missing its original fingerprint or format cannot be exported with dHash enabled. Existing workspaces remain usable with the option disabled.
 
 ## Zenless Zone Zero workflow
+
+Starting with v1.8.3, Merged Skeleton export supports components with two bone weights per vertex. Existing projects with those components can be exported again using their original buffer layout.
 
 Select the `ZZMI` preset in the **Basic Information** panel (enable the standalone-preset override if SSMT4 is installed with another game selected). In the standard workflow the extraction panel shows a Frame Analysis directory, the DrawIB table, two extraction buttons, and **Import**; the Merged Skeleton workflow is described [below](#merged-skeleton-for-zenless-zone-zero). Zenless Zone Zero has a single level of detail, so there is no LOD mapping.
 

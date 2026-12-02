@@ -58,8 +58,9 @@ def _ini_name(ib_hash: str) -> str:
 
 class ZZMIMergedSkeletonExport:
     INDEX_FORMATS = {
-        "R32G32B32A32_SINT": numpy.int32, "R32G32B32A32_UINT": numpy.uint32,
-        "R32_SINT": numpy.int32, "R32_UINT": numpy.uint32,
+        "R32G32B32A32_SINT": (numpy.int32, 4), "R32G32B32A32_UINT": (numpy.uint32, 4),
+        "R32G32_SINT": (numpy.int32, 2), "R32G32_UINT": (numpy.uint32, 2),
+        "R32_SINT": (numpy.int32, 1), "R32_UINT": (numpy.uint32, 1),
     }
 
     def __init__(self, blueprint_model, drawib_model_list):
@@ -178,31 +179,55 @@ class ZZMIMergedSkeletonExport:
             if indices_info is None or blend_buffer is None:
                 raise ValueError(drawib_model.draw_ib + " 没有 BLENDINDICES，无法按骨骼合并导出。")
             index_offset, index_element = indices_info
-            index_dtype = self.INDEX_FORMATS.get(index_element.Format)
-            if index_dtype is None:
+            index_format = self.INDEX_FORMATS.get(index_element.Format)
+            if index_format is None:
                 raise ValueError(
                     drawib_model.draw_ib + " 的 BLENDINDICES 格式 " + index_element.Format
-                    + " 不是 32 位整数，骨骼合并导出不支持。"
+                    + " 不支持骨骼合并导出。支持一路、两路或四路 32 位整数索引。"
                 )
-            if stride != int(game_type.CategoryStrideDict["Blend"]):
-                raise ValueError(drawib_model.draw_ib + " 的 Blend 布局与步长不一致。")
 
-            rows = numpy.ascontiguousarray(numpy.asarray(blend_buffer, dtype=numpy.uint8)).reshape(-1, stride).copy()
+            index_dtype, index_count = index_format
             width = int(index_element.ByteWidth)
-            indices = numpy.ascontiguousarray(rows[:, index_offset:index_offset + width]).view(index_dtype)
-            indices = indices.reshape(len(rows), -1).astype(numpy.int64)
-            if weights_info is not None and weights_info[1].Format == "R32G32B32A32_FLOAT" and indices.shape[1] == 4:
+            if width != index_count * numpy.dtype(index_dtype).itemsize:
+                raise ValueError(drawib_model.draw_ib + " 的 BLENDINDICES 字节宽度与格式不一致。")
+            blend_bytes = numpy.ascontiguousarray(blend_buffer, dtype=numpy.uint8)
+            if stride <= 0 or stride != int(game_type.CategoryStrideDict["Blend"]) or blend_bytes.size % stride:
+                raise ValueError(drawib_model.draw_ib + " 的 Blend 布局或缓冲长度与步长不一致。")
+
+            two_bones = index_count == 2
+            if two_bones and (
+                weights_info is None
+                or weights_info[1].Format != "R32G32_FLOAT"
+                or int(weights_info[1].ByteWidth) != width
+            ):
+                raise ValueError(drawib_model.draw_ib + " 的双路 BLENDINDICES 需要配对的 R32G32_FLOAT 骨骼权重。")
+
+            rows = blend_bytes.reshape(-1, stride).copy()
+            index_bytes = rows[:, index_offset:index_offset + width]
+            indices = numpy.ascontiguousarray(index_bytes).view(index_dtype).astype(numpy.int64)
+            if two_bones or (
+                index_count == 4 and weights_info is not None and weights_info[1].Format == "R32G32B32A32_FLOAT"
+            ):
                 weight_offset = weights_info[0]
-                weights = numpy.ascontiguousarray(rows[:, weight_offset:weight_offset + 16]).view(numpy.float32).reshape(-1, 4)
+                weight_bytes = rows[:, weight_offset:weight_offset + width]
+                weights = numpy.ascontiguousarray(weight_bytes).view(numpy.float32)
+                if two_bones:
+                    # 通用导出先归一化再取最重的两项，截断后需按保留的权重归一化。
+                    weight_sums = weights.sum(axis=1, keepdims=True)
+                    numpy.divide(weights, weight_sums, out=weights, where=weight_sums > 0)
+                    weight_bytes[:] = weights.view(numpy.uint8)
                 active = weights > 0
             else:
                 active = numpy.ones(indices.shape, dtype=bool)
 
             if active.any():
                 used = indices[active]
-                if int(used.min()) < 0 or int(used.max()) >= bones_count:
+                first_bone = int(used.min())
+                last_bone = int(used.max())
+                if first_bone < 0 or last_bone >= bones_count:
+                    invalid_bone = first_bone if first_bone < 0 else last_bone
                     raise ValueError(
-                        drawib_model.draw_ib + " 的权重用了编号 " + str(int(used.max()))
+                        drawib_model.draw_ib + " 的权重用了编号 " + str(invalid_bone)
                         + " 的顶点组，超出合并骨骼的 " + str(bones_count)
                         + " 个顶点组。请检查是否混入了不是骨骼合并导入的物体。"
                     )
@@ -234,9 +259,7 @@ class ZZMIMergedSkeletonExport:
                 output = rewritten - vg_offset
                 print("[ZZMI骨骼合并] " + drawib_model.draw_ib + ": 只用到自己的骨骼，照常蒙皮")
 
-            rows[:, index_offset:index_offset + width] = (
-                output.astype(index_dtype).view(numpy.uint8).reshape(len(rows), width)
-            )
+            index_bytes[:] = output.astype(index_dtype).view(numpy.uint8)
             drawib_model.category_buffer_dict["Blend"] = rows.reshape(-1)
             self.modes[drawib_model.draw_ib] = mode
             self.foreign_slots[drawib_model.draw_ib] = foreign
