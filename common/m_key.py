@@ -15,6 +15,7 @@ class M_Key:
         tmp_value: 用于 chain_key_list 中传递使用的临时值
         comment: 备注信息，会以注释形式生成到配置表中
         condition_operator: 该条件与前面条件之间的逻辑运算符（&& 或 ||）
+        enable_dissolve: 是否为当前物体切换条件启用 EFMI 烧蚀效果
     """
 
     def __init__(self):
@@ -32,6 +33,7 @@ class M_Key:
         
         self.condition_operator = "&&"  # 该条件与前面条件之间的逻辑运算符（第一个条件忽略此值）
         self.is_swapkey = False  # 标记是否为物体切换节点的变量（由 node_swap_ini.py 单独处理）
+        self.enable_dissolve = False  # 仅当前物体切换条件可显式启用烧蚀
 
     def __str__(self) -> str:
         """返回 M_Key 的字符串表示
@@ -43,4 +45,3 @@ class M_Key:
                 f"value_list={self.value_list}, initialize_value={self.initialize_value}, "
                 f"tmp_value={self.tmp_value}, comment='{self.comment}', "
                 f"condition_operator='{self.condition_operator}')")
-    

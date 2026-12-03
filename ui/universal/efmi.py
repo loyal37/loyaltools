@@ -11,6 +11,7 @@ from ...common.global_key_count_helper import GlobalKeyCountHelper
 from ...common.m_ini_helper import M_IniHelper
 from ...common.m_ini_helper_gui import M_IniHelperGUI
 from ...common.m_ini_builder import M_IniBuilder,M_IniSection, M_SectionType
+from ...common.efmi_dissolve import EFMISwitchDissolve
 from .export_helper import ExportHelper
 from ...utils.timer_utils import TimerUtils
 from ...common.efmi_merged_skeleton import (
@@ -77,6 +78,7 @@ class ExportEFMI:
     submesh_model_list:list[SubMeshModel] = field(default_factory=list,init=False)
     drawib_model_list:list[DrawIBModel] = field(default_factory=list,init=False)
     dhash_texture_filters:dict = field(default_factory=dict, init=False)
+    switch_dissolve: EFMISwitchDissolve = field(default_factory=EFMISwitchDissolve, init=False)
 
     def _get_tagged_merged_skeleton_unique_strs(self) -> set[str]:
         tagged_unique_strs = set()
@@ -266,6 +268,7 @@ class ExportEFMI:
             self._build_merged_lod_export_buffers()
             if self.efmi_palette_plan:
                 self._build_physics_fallback_buffers()
+        self.switch_dissolve.calibrate(self.submesh_model_list, self._source_category_element_offset)
         print("SubMeshModel列表初始化完成，共有 " + str(len(self.submesh_model_list)) + " 个SubMeshModel")
 
         print(f"[CrossIB EFMI] 初始化: has_cross_ib={self.has_cross_ib}")
@@ -598,13 +601,13 @@ class ExportEFMI:
             lines.append(";跨 iB 区域")
             self._append_cross_ib_source_branches(
                 lines, vb_condition, source_identifier,
-                M_IniHelper.get_drawindexed_instanced_str_list(objects),
+                self._get_instanced_draw_lines(objects),
             )
 
         lines.append(";不需要跨 Ib 的物体引用")
 
         if non_cross_ib_drawcalls:
-            drawindexed_str_list = M_IniHelper.get_drawindexed_instanced_str_list(non_cross_ib_drawcalls)
+            drawindexed_str_list = self._get_instanced_draw_lines(non_cross_ib_drawcalls)
             for drawindexed_str in drawindexed_str_list:
                 if drawindexed_str.strip():
                     lines.append(drawindexed_str)
@@ -1949,19 +1952,26 @@ class ExportEFMI:
         return lines
 
     def _append_merged_draw_lines(self, section, drawcalls, diffuse_resource=""):
-        if not any(drawcall.translucency for drawcall in drawcalls):
+        dissolve = getattr(self, "switch_dissolve", None)
+        animated = dissolve is not None and any(dissolve.enabled_for(drawcall) for drawcall in drawcalls)
+        if not animated and not any(drawcall.translucency for drawcall in drawcalls):
             for line in M_IniHelper.get_drawindexed_str_list(drawcalls):
                 section.append(line)
             return
 
         # 与 M_IniHelper.get_drawindexed_str_list 相同的条件分组，只把半透明的绘制换成 EFMI TTL 调用。
-        condition_drawcalls = {}
-        for drawcall in drawcalls:
-            condition_drawcalls.setdefault(drawcall.get_condition_str(), []).append(drawcall)
-        for condition_str, condition_group in condition_drawcalls.items():
-            indent = "  " if condition_str else ""
-            if condition_str:
-                section.append("if " + condition_str)
+        if animated:
+            groups = dissolve.groups(drawcalls)
+        else:
+            condition_drawcalls = {}
+            for drawcall in drawcalls:
+                condition_drawcalls.setdefault(drawcall.get_condition_str(), []).append(drawcall)
+            groups = ((condition, False, group) for condition, group in condition_drawcalls.items())
+        for condition_str, with_dissolve, condition_group in groups:
+            condition = "" if with_dissolve else condition_str
+            indent = "  " if condition else ""
+            if condition:
+                section.append("if " + condition)
             for drawcall in condition_group:
                 display_name = str(drawcall.obj_name or getattr(drawcall, "display_name", "") or "")
                 section.append(
@@ -1974,11 +1984,30 @@ class ExportEFMI:
                     )
                 else:
                     draw_lines = [drawcall.get_drawindexed_str()]
+                if with_dissolve:
+                    draw_lines = dissolve.draw_lines(
+                        drawcall, draw_lines, translucent=bool(drawcall.translucency)
+                    )
                 for line in draw_lines:
                     section.append(indent + line)
-            if condition_str:
+            if condition:
                 section.append("endif")
             section.append("")
+
+    def _get_instanced_draw_lines(self, drawcalls):
+        dissolve = getattr(self, "switch_dissolve", None)
+        if dissolve is None or not any(dissolve.enabled_for(drawcall) for drawcall in drawcalls):
+            return M_IniHelper.get_drawindexed_instanced_str_list(drawcalls)
+        result = []
+        for _, animated, group in dissolve.groups(drawcalls):
+            if not animated:
+                result.extend(M_IniHelper.get_drawindexed_instanced_str_list(group))
+                continue
+            for drawcall in group:
+                result.append(f"; [mesh:{drawcall.obj_name}] [vertex_count:{drawcall.vertex_count}]")
+                result.extend(dissolve.draw_lines(drawcall, [drawcall.get_drawindexed_instanced_str()]))
+            result.append("")
+        return result
 
     def _append_merged_incoming_cross_ib_draws(
         self,
@@ -2202,6 +2231,11 @@ class ExportEFMI:
 
         self.merged_translucent_draw_names = []
         self.merged_translucency_mask_textures = {}
+        dissolve = getattr(self, "switch_dissolve", None)
+        native_drawcalls = {}
+        if dissolve is not None:
+            for drawcall in getattr(self.blueprint_model, "ordered_draw_obj_data_model_list", ()):
+                native_drawcalls.setdefault(drawcall.get_unique_str(), []).append(drawcall)
         for component in active_components:
             component_id = component["component_id"]
             submesh = submesh_by_unique.get(component["unique_str"])
@@ -2219,7 +2253,13 @@ class ExportEFMI:
                 command_lists.append(
                     "; CPU posed/游戏原网格：不绑定导出的 IB/VB，使用游戏原始绘制"
                 )
-                command_lists.append("drawindexed = INDEX_COUNT, FIRST_INDEX, 0")
+                native_command = "drawindexed = INDEX_COUNT, FIRST_INDEX, 0"
+                draws = native_drawcalls.get(component["unique_str"], ())
+                if any(dissolve.enabled_for(drawcall) for drawcall in draws):
+                    for line in dissolve.native_draw_lines(draws, native_command):
+                        command_lists.append(line)
+                else:
+                    command_lists.append(native_command)
                 if use_dhash:
                     command_lists.append("run = RestoreInitialTextures")
                 command_lists.new_line()
@@ -2610,6 +2650,7 @@ class ExportEFMI:
             GlobalConfig.path_generate_mod_folder(),
             GlobalConfig.get_workspace_name() + ".ini",
         )
+        runtime_files = self._append_dissolve_runtime(ini_builder)
         runtime = getattr(self, "efmi_physics_runtime", None)
         if runtime:
             # Append generated sections to the builder so its content hash also
@@ -2625,16 +2666,21 @@ class ExportEFMI:
             for line in physics_lines:
                 physics_section.append(line)
             ini_builder.append_section(physics_section)
+            runtime_files.update(runtime.files)
+        if runtime_files:
             with atomic_ini_target(ini_filepath) as temporary_ini:
                 ini_builder.save_to_file(temporary_ini)
                 write_runtime_files(
-                    GlobalConfig.path_generate_mod_folder(), runtime.files,
+                    GlobalConfig.path_generate_mod_folder(), runtime_files,
                 )
         else:
             ini_builder.save_to_file(ini_filepath)
 
     def generate_ini_file(self):
         self.dhash_texture_filters = {}
+        dissolve = getattr(self, "switch_dissolve", None)
+        if dissolve is not None:
+            dissolve.reset_commands()
         if self.merged_skeleton_mode:
             return self._generate_merged_skeleton_ini_file()
 
@@ -2735,7 +2781,7 @@ class ExportEFMI:
                     source_branch_lines = []
                     self._append_cross_ib_source_branches(
                         source_branch_lines, vb_condition, current_identifier,
-                        M_IniHelper.get_drawindexed_instanced_str_list(objects),
+                        self._get_instanced_draw_lines(objects),
                     )
                     for source_branch_line in source_branch_lines:
                         texture_override_ib_section.append(source_branch_line)
@@ -2743,7 +2789,7 @@ class ExportEFMI:
                 texture_override_ib_section.append(";不需要跨 Ib 的物体引用")
 
                 if non_cross_ib_drawcalls:
-                    drawindexed_str_list = M_IniHelper.get_drawindexed_instanced_str_list(non_cross_ib_drawcalls)
+                    drawindexed_str_list = self._get_instanced_draw_lines(non_cross_ib_drawcalls)
                     for drawindexed_str in drawindexed_str_list:
                         if drawindexed_str.strip():
                             texture_override_ib_section.append(drawindexed_str)
@@ -2772,7 +2818,7 @@ class ExportEFMI:
             elif is_target_ib and self.has_cross_ib and source_ib_list_for_target:
                 all_target_drawcalls = submesh_model.drawcall_model_list
                 if all_target_drawcalls:
-                    drawindexed_str_list = M_IniHelper.get_drawindexed_instanced_str_list(all_target_drawcalls)
+                    drawindexed_str_list = self._get_instanced_draw_lines(all_target_drawcalls)
                     for drawindexed_str in drawindexed_str_list:
                         if drawindexed_str.strip():
                             texture_override_ib_section.append(drawindexed_str)
@@ -2788,7 +2834,7 @@ class ExportEFMI:
                 texture_override_ib_section.append("post cs-t2 = null")
 
             else:
-                for draw_line in M_IniHelper.get_drawindexed_instanced_str_list(submesh_model.drawcall_model_list):
+                for draw_line in self._get_instanced_draw_lines(submesh_model.drawcall_model_list):
                     texture_override_ib_section.append(draw_line)
 
             if len(self.blueprint_model.keyname_mkey_dict.keys()) != 0:
@@ -2855,7 +2901,13 @@ class ExportEFMI:
         )
 
         ini_filepath = os.path.join(GlobalConfig.path_generate_mod_folder(), GlobalConfig.get_workspace_name() + ".ini")
-        ini_builder.save_to_file(ini_filepath)
+        runtime_files = self._append_dissolve_runtime(ini_builder)
+        if runtime_files:
+            with atomic_ini_target(ini_filepath) as temporary_ini:
+                ini_builder.save_to_file(temporary_ini)
+                write_runtime_files(GlobalConfig.path_generate_mod_folder(), runtime_files)
+        else:
+            ini_builder.save_to_file(ini_filepath)
 
         if self.has_cross_ib:
             self._copy_cross_ib_hlsl_files()
@@ -2915,7 +2967,7 @@ class ExportEFMI:
 
                 section.append(";所有需要跨 Ib 的物体引用")
 
-                drawindexed_str_list = M_IniHelper.get_drawindexed_instanced_str_list(objects)
+                drawindexed_str_list = self._get_instanced_draw_lines(objects)
                 for drawindexed_str in drawindexed_str_list:
                     if drawindexed_str.strip():
                         section.append(drawindexed_str)
@@ -2978,6 +3030,10 @@ class ExportEFMI:
         except Exception as e:
             from ...utils.log_utils import LOG
             LOG.warning(f"⚠️ 物体切换节点 INI 集成钩子执行失败: {e}")
+
+    def _append_dissolve_runtime(self, ini_builder):
+        dissolve = getattr(self, "switch_dissolve", None)
+        return dissolve.append_sections(ini_builder) if dissolve is not None else {}
 
     def export(self):
         TimerUtils.start_stage("缓冲文件生成")

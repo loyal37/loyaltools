@@ -23,6 +23,17 @@ keyframed bone branches with independent loops. A physics chain can attach to
 an animation bone on the same mesh. Animation and attached physics use a shared
 LOD-checked native bone source. See the [authoring guide](docs/efmi-animation.md).
 
+## EFMI object switch dissolve
+
+In an EFMI blueprint, enable **添加烧蚀** on an Object Swap node to give its
+connected geometry a two-second burn-in and burn-out. Both choices transition
+together. Each node controls its own switch, and the option is off by default,
+including when opening older projects. Thresholds are calculated from the
+exported triangles so the effect starts with visible erosion and follows model
+space across UV seams. It works with standard and Merged Skeleton exports.
+The bundled runtime targets EFMI 1.5.1 with XXMI 1.3.3. Translucent parts
+continue to use the project's EFMI TTL library.
+
 ## Installation
 
 1. Open [GitHub Releases](https://github.com/loyal37/loyaltools/releases) and download `LoyalTools-v1.8.3-Blender.zip` from the release assets.

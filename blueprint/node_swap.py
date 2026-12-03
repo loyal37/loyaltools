@@ -6,8 +6,18 @@ from dataclasses import dataclass
 
 import bpy
 
+from ..common.global_config import GlobalConfig
+from ..common.logic_name import LogicName
 from .node_base import SSMTNodeBase
 from .variable_registry import ensure_object_swap_variable_name, mark_variable_name_used, normalize_variable_name
+
+
+def object_swap_dissolve_enabled(node):
+    return (
+        GlobalConfig.logic_name == LogicName.EFMI
+        and bool(getattr(node, "enable_dissolve", False))
+        and not getattr(node, "mute", False)
+    )
 
 
 @dataclass
@@ -82,6 +92,12 @@ class SSMTNode_ObjectSwap(SSMTNodeBase):
         description="按键格式: Modifier KeyName，例如 No_Modifiers Numpad3。",
         default="No_Modifiers Numpad3",
         update=update_all_properties,
+    )
+
+    enable_dissolve: bpy.props.BoolProperty(
+        name="添加烧蚀",
+        description="为连接到本节点的物体添加按键切换烧蚀效果（仅 EFMI）。",
+        default=False,
     )
 
     swap_type: bpy.props.EnumProperty(
@@ -161,6 +177,8 @@ class SSMTNode_ObjectSwap(SSMTNodeBase):
         if not str(self.custom_var_name or "").strip() and str(self.assigned_variable_name or "").strip():
             layout.label(text=f"预分配变量: ${self.assigned_variable_name}", icon="INFO")
         layout.prop(self, "hotkey", text="按键")
+        if GlobalConfig.logic_name == LogicName.EFMI:
+            layout.prop(self, "enable_dissolve", text="添加烧蚀")
 
         layout.separator()
         layout.label(text="选项数量:")
