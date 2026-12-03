@@ -8,6 +8,7 @@ import numpy
 
 from .efmi_dissolve_calibration import calibrate_part_cutoffs
 from .m_ini_builder import M_IniSection, M_SectionType
+from .m_key import DEFAULT_DISSOLVE_DURATION, normalize_dissolve_duration
 
 
 _ASSETS = Path(__file__).resolve().parents[1] / "Toolset" / "efmi_dissolve"
@@ -21,14 +22,20 @@ class _Condition:
     option: str
     operator: str
     dissolve: bool
+    duration: float
 
 
 def _conditions(draw):
-    return tuple(
-        _Condition(key.key_name, str(key.tmp_value), key.condition_operator if i else "",
-                   bool(getattr(key, "is_swapkey", False) and getattr(key, "enable_dissolve", False)))
-        for i, key in enumerate(draw.work_key_list)
-    )
+    conditions = []
+    for i, key in enumerate(draw.work_key_list):
+        dissolve = bool(getattr(key, "is_swapkey", False) and getattr(key, "enable_dissolve", False))
+        duration = normalize_dissolve_duration(
+            getattr(key, "dissolve_duration", DEFAULT_DISSOLVE_DURATION)
+        ) if dissolve else DEFAULT_DISSOLVE_DURATION
+        conditions.append(_Condition(
+            key.key_name, str(key.tmp_value), key.condition_operator if i else "", dissolve, duration,
+        ))
+    return tuple(conditions)
 
 
 def _group(conditions):
@@ -241,6 +248,9 @@ class EFMISwitchDissolve:
             f"        $ltDissolvePrevious = ({_expression(conditions, old)})",
             "        $ltDissolveControlled = "
             f"({_expression(conditions, lambda _: '1')}) != ({_expression(conditions, lambda _: '0')})",
+            f"        if $ltDissolveControlled && $ltDissolveWanted != $PoolLoyalToolsDissolveTarget[{state}] && $ltDissolveWanted != $ltDissolvePrevious",
+            *("            " + line for line in self._duration_lines(conditions, old)),
+            "        endif",
             "        run = CommandListLoyalToolsDissolveUpdate",
             "    else",
             f"        $PoolLoyalToolsDissolveFrame[{state}] = FRAME_NUMBER",
@@ -251,6 +261,41 @@ class EFMISwitchDissolve:
             result += [f"    if {previous} != {variable}", f"        {previous} = {variable}", "    endif"]
         return [*result, "endif", ""]
 
+    @staticmethod
+    def _duration_lines(conditions, previous_condition):
+        by_variable = {}
+        for condition in conditions:
+            if condition.dissolve:
+                by_variable.setdefault(condition.variable, []).append(condition)
+        duration_order = sorted(
+            ((max(key.duration for key in group), group) for group in by_variable.values()),
+            key=lambda entry: entry[0], reverse=True,
+        )
+        if len(duration_order) == 1:
+            return [f"$ltDissolveDuration = {duration_order[0][0]:.6g}"]
+
+        # Prefer a switch that changed the result on its own. If several keys
+        # changed together with no single decisive key, use the longest
+        # duration among the changed comparisons on this draw.
+        result = []
+        for duration, group in duration_order:
+            variable = group[0].variable
+            old = _expression(
+                conditions, lambda key: previous_condition(key) if key.variable == variable
+                else f"({key.variable} == {key.option})",
+            )
+            keyword = "elif" if result else "if"
+            result += [
+                f"{keyword} $ltDissolveWanted != ({old})",
+                f"    $ltDissolveDuration = {duration:.6g}",
+            ]
+        for duration, group in duration_order:
+            changed = " || ".join(
+                f"(({key.variable} == {key.option}) != {previous_condition(key)})" for key in group
+            )
+            result += [f"elif {changed}", f"    $ltDissolveDuration = {duration:.6g}"]
+        return [*result, "else", f"    $ltDissolveDuration = {DEFAULT_DISSOLVE_DURATION:g}", "endif"]
+
     def append_sections(self, ini_builder):
         if not self.states:
             return {}
@@ -258,10 +303,11 @@ class EFMISwitchDissolve:
         constants.SectionName = "Constants"
         for name in ("State", "Wanted", "Previous", "Controlled", "Cut", "Low", "High", "Count", "First", "Instanced"):
             constants.append(f"global $ltDissolve{name} = 0")
+        constants.append(f"global $ltDissolveDuration = {DEFAULT_DISSOLVE_DURATION:g}")
         ini_builder.append_section(constants)
 
         runtime = M_IniSection(M_SectionType.CommandList)
-        for name in ("Seen", "Frame", "Target", "From", "Started", "Lead", "Side", "Weight", "Previous"):
+        for name in ("Seen", "Frame", "Target", "From", "Started", "Duration", "Lead", "Side", "Weight", "Previous"):
             count = len(self.snapshots) if name == "Previous" else len(self.states)
             runtime.append(f"[PoolLoyalToolsDissolve{name}]")
             runtime.append(f"pool_size = {count}")
@@ -286,13 +332,18 @@ _UPDATE = r"""
 [CommandListLoyalToolsDissolveUpdate]
 local $i = $ltDissolveState
 local $target = $PoolLoyalToolsDissolveTarget[$i]
-local $elapsed = (time - $PoolLoyalToolsDissolveStarted[$i]) * 0.5
+local $duration = $PoolLoyalToolsDissolveDuration[$i]
+local $elapsed = 1
+if $duration > 0
+    $elapsed = (time - $PoolLoyalToolsDissolveStarted[$i]) / $duration
+endif
 local $weight = $target
 if !$PoolLoyalToolsDissolveSeen[$i] || FRAME_NUMBER - $PoolLoyalToolsDissolveFrame[$i] > 1 || !$ltDissolveControlled || ($ltDissolveWanted != $target && $ltDissolveWanted == $ltDissolvePrevious)
     $weight = $ltDissolveWanted
     $PoolLoyalToolsDissolveFrom[$i] = $weight
     $PoolLoyalToolsDissolveTarget[$i] = $weight
-    $PoolLoyalToolsDissolveStarted[$i] = time - 2
+    $PoolLoyalToolsDissolveStarted[$i] = time
+    $PoolLoyalToolsDissolveDuration[$i] = 0
     $PoolLoyalToolsDissolveLead[$i] = 0
 else
     if $elapsed < 1
@@ -309,6 +360,7 @@ else
         $PoolLoyalToolsDissolveFrom[$i] = $weight
         $PoolLoyalToolsDissolveTarget[$i] = $ltDissolveWanted
         $PoolLoyalToolsDissolveStarted[$i] = time
+        $PoolLoyalToolsDissolveDuration[$i] = $ltDissolveDuration
         $PoolLoyalToolsDissolveLead[$i] = $lead
         $weight = $weight + ($ltDissolveWanted - $weight) * $lead
     endif

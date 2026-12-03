@@ -26,11 +26,12 @@ LOD-checked native bone source. See the [authoring guide](docs/efmi-animation.md
 ## EFMI object switch dissolve
 
 In an EFMI blueprint, enable **添加烧蚀** on an Object Swap node to give its
-connected geometry a two-second burn-in and burn-out. Both choices transition
-together. Each node controls its own switch, and the option is off by default,
-including when opening older projects. Thresholds are calculated from the
-exported triangles so the effect starts with visible erosion and follows model
-space across UV seams. It works with standard and Merged Skeleton exports.
+connected geometry a model-space burn-in and burn-out. Set the node's duration
+slider to any value from 0.1 to 5 seconds. Both choices use that duration and
+transition together. Each node controls its own switch, and the effect is off
+by default, including when opening older projects. Thresholds are calculated
+from the exported triangles so the effect starts with visible erosion and
+follows model space across UV seams. It works with standard and Merged Skeleton exports.
 The bundled runtime targets EFMI 1.5.1 with XXMI 1.3.3. Translucent parts
 continue to use the project's EFMI TTL library.
 

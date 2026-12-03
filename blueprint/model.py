@@ -213,7 +213,8 @@ class ProcessingChain:
             return SSMTNode_Translucency.generate_signature(node)
 
         elif node_type == 'ObjectSwap':
-            from .node_swap import object_swap_dissolve_enabled
+            from ..common.m_key import DEFAULT_DISSOLVE_DURATION
+            from .node_swap import object_swap_dissolve_duration, object_swap_dissolve_enabled
 
             params = []
             tree_name = node.id_data.name if hasattr(node, 'id_data') and node.id_data else ""
@@ -234,6 +235,9 @@ class ProcessingChain:
             params.append(f"op={condition_operator}")
             if object_swap_dissolve_enabled(node):
                 params.append("dissolve")
+                duration = object_swap_dissolve_duration(node)
+                if duration != DEFAULT_DISSOLVE_DURATION:
+                    params.append(f"dissolve_duration={duration:g}")
             return f"ObjectSwap[{','.join(params)}]"
 
         else:

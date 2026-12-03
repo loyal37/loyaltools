@@ -6,7 +6,7 @@ import bpy
 from ..common.m_key import M_Key
 from ..utils.log_utils import LOG
 from .export_helper import BlueprintExportHelper
-from .node_swap import SwapKeyConfig, object_swap_dissolve_enabled
+from .node_swap import SwapKeyConfig, object_swap_dissolve_duration, object_swap_dissolve_enabled
 from .variable_registry import ensure_object_swap_variable_name, get_node_variable_name
 
 
@@ -86,6 +86,7 @@ class ObjectSwapChainProcessor:
             m_key.condition_operator = getattr(node, "condition_operator", "&&")
             m_key.is_swapkey = True
             m_key.enable_dissolve = object_swap_dissolve_enabled(node)
+            m_key.dissolve_duration = object_swap_dissolve_duration(node)
             swap_keys.append(m_key)
 
         return swap_keys

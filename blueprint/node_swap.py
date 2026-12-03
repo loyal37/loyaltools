@@ -8,6 +8,12 @@ import bpy
 
 from ..common.global_config import GlobalConfig
 from ..common.logic_name import LogicName
+from ..common.m_key import (
+    DEFAULT_DISSOLVE_DURATION,
+    MAX_DISSOLVE_DURATION,
+    MIN_DISSOLVE_DURATION,
+    normalize_dissolve_duration,
+)
 from .node_base import SSMTNodeBase
 from .variable_registry import ensure_object_swap_variable_name, mark_variable_name_used, normalize_variable_name
 
@@ -18,6 +24,10 @@ def object_swap_dissolve_enabled(node):
         and bool(getattr(node, "enable_dissolve", False))
         and not getattr(node, "mute", False)
     )
+
+
+def object_swap_dissolve_duration(node):
+    return normalize_dissolve_duration(getattr(node, "dissolve_duration", DEFAULT_DISSOLVE_DURATION))
 
 
 @dataclass
@@ -100,6 +110,16 @@ class SSMTNode_ObjectSwap(SSMTNodeBase):
         default=False,
     )
 
+    dissolve_duration: bpy.props.FloatProperty(
+        name="烧蚀时长（秒）",
+        description="按键切换烧蚀效果的持续时间，范围 0.1–5 秒（仅 EFMI）。",
+        default=DEFAULT_DISSOLVE_DURATION,
+        min=MIN_DISSOLVE_DURATION,
+        max=MAX_DISSOLVE_DURATION,
+        precision=3,
+        step=1,
+    )
+
     swap_type: bpy.props.EnumProperty(
         name="切换类型",
         description="切换模式。",
@@ -179,6 +199,9 @@ class SSMTNode_ObjectSwap(SSMTNodeBase):
         layout.prop(self, "hotkey", text="按键")
         if GlobalConfig.logic_name == LogicName.EFMI:
             layout.prop(self, "enable_dissolve", text="添加烧蚀")
+            duration_row = layout.row()
+            duration_row.enabled = self.enable_dissolve
+            duration_row.prop(self, "dissolve_duration", text="烧蚀时长（秒）", slider=True)
 
         layout.separator()
         layout.label(text="选项数量:")
