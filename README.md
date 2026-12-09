@@ -25,7 +25,7 @@ LOD-checked native bone source. See the [authoring guide](docs/efmi-animation.md
 
 ## Installation
 
-1. Open [GitHub Releases](https://github.com/loyal37/loyaltools/releases) and download `LoyalTools-v1.8.3-Blender.zip` from the release assets.
+1. Open [GitHub Releases](https://github.com/loyal37/loyaltools/releases) and download `LoyalTools-v1.8.4-Blender.zip` from the release assets.
 2. Do not extract the archive. In Blender, open **Edit → Preferences → Add-ons**, choose **Install from Disk**, and select the ZIP file.
 3. Enable `LoyalTools` after installation.
 
@@ -116,6 +116,19 @@ Starting with v1.8.2, the **Generate Mod** node offers **dHash textures**, disab
 The existing LoyalTools template and resource filenames are retained. Texture bindings use `ps-t[Filter_Component0_Diffuse] = ref Resource-...`, with `Light` and `Normal` for the other standard maps. Each component has its own Filters, shared across passes and LODs, with `match_format` and `match_dhash`. Component draws capture and restore their texture bindings. Hash-style marks keep their existing behavior.
 
 This initial integration does not adapt material-switch post-processing nodes, collect separate LOD fingerprints, or upgrade old workspace metadata. A Slot mark missing its original fingerprint or format cannot be exported with dHash enabled. Existing workspaces remain usable with the option disabled.
+
+## Blueprint texture switching
+
+Add **Texture Swap** from the **Object** menu in an EFMI or ZZMI blueprint. The **+** next to **tex type** adds a group for another texture type. Both presets offer Diffuse, Normal and Light. ZZMI also offers Material. Each group has its own labeled set of texture choices. All groups use the same variable, cycle key and option count, so option 1 switches every group to its option 1 texture. A blank choice keeps the existing texture for that role.
+
+Click a filename field to open the current Mod output's `Textures` folder. Click a thumbnail to preview it, then double-click to confirm. You can also confirm with the bottom button or press Esc to cancel. Resize the window or drag the divider to give the file list or the preview more room. Dragging the scrollbar moves the list as you drag.
+
+- For a whole IB, leave **Input** unconnected, choose an IB from the project, and connect the output to the Mod output chain.
+- For individual draws, connect each **Object Info** or group to its own round input. Connecting the last input adds the next one automatically. Existing blueprints keep their connections. The exporter uses the IB of each draw and preserves its draw conditions. Draw-specific switches run after the ordinary draws when an IB also has a shared choice.
+
+A whole-IB Diffuse switch keeps the original transparency mask on each draw. If a draw uses diffuse alpha as its mask, the exporter writes the local Diffuse texture and its mask in the same option branch. A blank local option uses the draw's original mask, even when the surface inherits its Diffuse texture from the IB. A separate mask texture keeps its own binding.
+
+The INI writes texture choices inline and uses `Resource-<filename stem>` for new texture resources. Texture keys share the existing `$active0` condition. A draw-specific binding calls the active texture driver's `SetTextures` before the draw, or `RestoreInitialTextures` after a dHash draw. EFMI uses the original texture's filter for dHash and the marked slot for fixed bindings. Legacy EFMI Cross IB shader branches order their draw-specific switches within each branch.
 
 ## Zenless Zone Zero workflow
 

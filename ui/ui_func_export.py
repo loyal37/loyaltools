@@ -10,7 +10,7 @@ from ..common.global_config import GlobalConfig
 
 from ..blueprint.model import BluePrintModel
 from ..blueprint.direct_export import execute_direct_export, has_direct_export_mode
-from ..blueprint.export_helper import BlueprintExportHelper
+from ..blueprint.export_helper import BlueprintExportHelper, export_mesh_object_mode
 from ..blueprint.preprocess import PreProcessHelper
 from ..blueprint.export_parallel import ExportRoundExecutor, ParallelExportCoordinator, ParallelExportError
 from ..common.global_properties import GlobalProterties
@@ -92,6 +92,10 @@ class SSMTGenerateModBlueprint(bpy.types.Operator):
         return False
 
     def execute(self, context):
+        with export_mesh_object_mode(context):
+            return self._generate(context)
+
+    def _generate(self, context):
         LOG.start_collecting()
         GlobalConfig.read_from_main_json_ssmt4()
         
@@ -314,7 +318,7 @@ class SSMTGenerateModBlueprint(bpy.types.Operator):
         if log_name:
             print(f"📄 导出日志已保存至文本编辑器: {log_name}")
 
-        return {'FINISHED'}
+        return {'FINISHED'} if export_success else {'CANCELLED'}
 
     def _build_export_round_plan(self, has_shapekey_export: bool, max_shapekey_slot: int,
                                  has_multi_file_export: bool, max_multi_file_count: int) -> list:
@@ -422,6 +426,10 @@ class SSMTQuickExportSelected(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
+        with export_mesh_object_mode(context):
+            return self._generate(context)
+
+    def _generate(self, context):
         selected_meshes = [obj for obj in context.selected_objects if obj.type == 'MESH']
         if not selected_meshes:
             self.report({'WARNING'}, "请先选择至少一个网格物体")

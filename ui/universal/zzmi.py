@@ -1,7 +1,10 @@
 import os
+from functools import partial
 
 import numpy
 
+from ...blueprint.texture_swap_export import TextureBindings, TextureSwapExport
+from ...blueprint.node_texture_swap import TEXTURE_TYPES
 from ...common.global_config import GlobalConfig
 from ...common.global_properties import GlobalProterties
 from ...common.global_key_count_helper import GlobalKeyCountHelper
@@ -234,7 +237,28 @@ class ExportZZMI(ExportUnity):
 
         ini_builder.append_section(section)
 
-    def add_unity_vs_texture_override_ib_sections(self, ini_builder: M_IniBuilder, drawib_model):
+    def _texture_bindings(self, textures, needs_skin_texture):
+        bindings = TextureBindings()
+        uses_slot_fix = False
+        for texture in textures:
+            if texture.mark_type != "Slot":
+                continue
+            target = self.SLOT_FIX_RESOURCE_NAME_DICT.get(texture.mark_name)
+            if target:
+                bindings.bind(texture.mark_name, target, texture.get_resource_name())
+                uses_slot_fix = True
+            else:
+                bindings.bind(texture.mark_name, texture.mark_slot, texture.get_resource_name(), by_ref=False)
+        bindings.add_driver(r"run = CommandList\ZZMI\SetTextures",
+                            {role: self.SLOT_FIX_RESOURCE_NAME_DICT[role] for role, *_ in TEXTURE_TYPES},
+                            enabled_in_template=uses_slot_fix)
+        if needs_skin_texture:
+            bindings.append("run = CommandListSkinTexture")
+        return bindings
+
+    def add_unity_vs_texture_override_ib_sections(self, ini_builder: M_IniBuilder, drawib_model, texture_swaps=None):
+        if texture_swaps is None:
+            texture_swaps = TextureSwapExport(None)
         texture_override_ib_section = M_IniSection(M_SectionType.TextureOverrideIB)
         draw_ib = drawib_model.draw_ib
         frame_extract = self._get_frame_extract_info(drawib_model)
@@ -285,32 +309,11 @@ class ExportZZMI(ExportUnity):
 
             texture_markup_info_list = drawib_model.get_submesh_texture_markup_info_list(submesh_model)
             diffuse_resource = ""
-            if not GlobalProterties.forbid_auto_texture_ini():
+            auto_textures = not GlobalProterties.forbid_auto_texture_ini()
+            if auto_textures:
                 for texture_markup_info in texture_markup_info_list:
                     if texture_markup_info.mark_type == "Slot" and texture_markup_info.mark_name == ZZMITextureMarkName.DiffuseMap:
                         diffuse_resource = texture_markup_info.get_resource_name()
-            if not GlobalProterties.forbid_auto_texture_ini() and texture_markup_info_list:
-                uses_slot_fix = False
-
-                for texture_markup_info in texture_markup_info_list:
-                    if texture_markup_info.mark_type != "Slot":
-                        continue
-
-                    slot_fix_resource_name = self.SLOT_FIX_RESOURCE_NAME_DICT.get(texture_markup_info.mark_name)
-                    if slot_fix_resource_name is not None:
-                        texture_override_ib_section.append(
-                            slot_fix_resource_name + " = ref " + texture_markup_info.get_resource_name()
-                        )
-                        uses_slot_fix = True
-                    else:
-                        # SlotFix 不认识的自定义标记名只能按标记时的槽位直接绑定
-                        texture_override_ib_section.append(
-                            texture_markup_info.mark_slot + " = " + texture_markup_info.get_resource_name()
-                        )
-
-                if uses_slot_fix:
-                    texture_override_ib_section.append(r"run = CommandList\ZZMI\SetTextures")
-
             # CommandListSkinTexture 负责触发按贴图 hash 的覆盖。帧分析提取的模型只有
             # Hash 方式的标记才需要它 (XXMI-Tools 的模板里没有这一行)。
             if frame_extract is None:
@@ -319,37 +322,25 @@ class ExportZZMI(ExportUnity):
                 needs_skin_texture = any(
                     texture_markup_info.mark_type == "Hash" for texture_markup_info in texture_markup_info_list
                 )
-            if needs_skin_texture:
-                texture_override_ib_section.append("run = CommandListSkinTexture")
+            bindings = self._texture_bindings(texture_markup_info_list if auto_textures else (), needs_skin_texture)
+            texture_scope = texture_swaps.section(texture_override_ib_section, draw_ib)
+            texture_scope.begin(bindings, template_sets_active0=bool(frame_extract is not None and self.blueprint_model.keyname_mkey_dict))
 
             # 骨骼合并统一延迟 / 同帧蒙皮: 绘制前后换上 / 换回物体常量或顶点缓冲
             for line in self.merged_skeleton.draw_begin_lines(draw_ib):
                 texture_override_ib_section.append(line)
 
+            own_drawcalls = submesh_model.drawcall_model_list
             if is_cross_ib_source:
-                non_cross_ib_drawcalls = []
-                for drawcall_model in submesh_model.drawcall_model_list:
-                    obj_name = drawcall_model.obj_name if hasattr(drawcall_model, 'obj_name') else str(drawcall_model)
-                    if obj_name not in self.cross_ib_object_names:
-                        non_cross_ib_drawcalls.append(drawcall_model)
-
-                print(f"[CrossIB ZZMI] 源块绘制非跨IB物体: {len(non_cross_ib_drawcalls)} 个")
-
-                for drawindexed_str in self.translucency.draw_lines(
-                    non_cross_ib_drawcalls,
-                    obj_name_draw_offset_dict=drawib_model.obj_name_draw_offset,
-                    diffuse_resource=diffuse_resource,
-                ):
-                    texture_override_ib_section.append(drawindexed_str)
-            else:
-                print(f"[CrossIB ZZMI] 非源块绘制物体: {len(submesh_model.drawcall_model_list)} 个")
-
-                for drawindexed_str in self.translucency.draw_lines(
-                    submesh_model.drawcall_model_list,
-                    obj_name_draw_offset_dict=drawib_model.obj_name_draw_offset,
-                    diffuse_resource=diffuse_resource,
-                ):
-                    texture_override_ib_section.append(drawindexed_str)
+                own_drawcalls = [draw for draw in own_drawcalls if draw.obj_name not in self.cross_ib_object_names]
+            own_bindings = ()
+            if source_ib_list_for_target and texture_scope.has_draw_override(own_drawcalls):
+                own_bindings = texture_scope.remember_geometry(("ib", "vb0", "vb1", "vb2", "vb3"))
+            texture_scope.append_draws(
+                own_drawcalls, partial(self.translucency.draw_commands,
+                                       offsets=drawib_model.obj_name_draw_offset, diffuse_resource=diffuse_resource),
+                tail_bindings=own_bindings,
+            )
 
             if is_cross_ib_target and source_ib_list_for_target:
                 print(f"[CrossIB ZZMI] 目标块处理: source_ib_list={source_ib_list_for_target}")
@@ -378,12 +369,12 @@ class ExportZZMI(ExportUnity):
 
                     if source_submesh:
                         source_ib_resource_name = source_drawib_model.get_submesh_ib_resource_name(source_submesh)
-                        texture_override_ib_section.append("ib = " + source_ib_resource_name)
-
-                        texture_override_ib_section.append("vb0 = ResourceBodyVB_" + source_hash + "_" + str(source_first_index))
-                        texture_override_ib_section.append("vb1 = Resource" + source_hash + "Texcoord")
-                        texture_override_ib_section.append("vb2 = Resource" + source_hash + "Blend")
-                        texture_override_ib_section.append("vb3 = ResourceBodyVB_" + source_hash + "_" + str(source_first_index))
+                        body_vb = f"ResourceBodyVB_{source_hash}_{source_first_index}"
+                        source_bindings = (f"ib = {source_ib_resource_name}", f"vb0 = {body_vb}",
+                                           f"vb1 = Resource{source_hash}Texcoord", f"vb2 = Resource{source_hash}Blend",
+                                           f"vb3 = {body_vb}")
+                        for line in source_bindings:
+                            texture_override_ib_section.append(line)
 
                         cross_ib_drawcalls = []
                         for drawcall_model in source_submesh.drawcall_model_list:
@@ -393,22 +384,22 @@ class ExportZZMI(ExportUnity):
 
                         print(f"[CrossIB ZZMI] 跨IB物体数量: {len(cross_ib_drawcalls)}")
 
-                        if cross_ib_drawcalls:
-                            for drawindexed_str in self.translucency.draw_lines(
-                                cross_ib_drawcalls,
-                                obj_name_draw_offset_dict=source_drawib_model.obj_name_draw_offset,
-                                diffuse_resource=diffuse_resource,
-                            ):
-                                texture_override_ib_section.append(drawindexed_str)
+                        texture_scope.append_draws(
+                            cross_ib_drawcalls, partial(self.translucency.draw_commands,
+                                                        offsets=source_drawib_model.obj_name_draw_offset,
+                                                        diffuse_resource=diffuse_resource),
+                            tail_bindings=source_bindings,
+                        )
                     else:
                         print(f"[CrossIB ZZMI] 警告: 未找到源块 submesh for {source_ib_key}")
 
+            texture_scope.finish()
             for line in self.merged_skeleton.draw_end_lines(draw_ib):
                 texture_override_ib_section.append(line)
 
         ini_builder.append_section(texture_override_ib_section)
 
-    def add_shape_keyed_texture_sections(self, ini_builder: M_IniBuilder, drawib_model):
+    def add_shape_keyed_texture_sections(self, ini_builder: M_IniBuilder, drawib_model, texture_swaps=None):
         '''
         骨骼合并下的脸部 (形态键驱动): 不替换网格，游戏照常绘制原网格并叠加表情，
         只按部件把标记的贴图交给 SlotFix。和 EFMI 骨骼合并里已连接的 CPU 组件一样。
@@ -417,41 +408,38 @@ class ExportZZMI(ExportUnity):
             "[ZZMI骨骼合并] " + drawib_model.draw_ib + " 是形态键驱动的部件 (脸部表情)，"
             "保持游戏原网格，只替换贴图；对它的网格修改不会导出"
         )
+        if texture_swaps is None:
+            texture_swaps = TextureSwapExport(None)
         section = M_IniSection(M_SectionType.TextureOverrideIB)
         for submesh_model in drawib_model.submesh_model_list:
+            texture_scope = texture_swaps.section(section, drawib_model.draw_ib)
+            needs_switch = texture_scope.shared or texture_scope.has_draw_override(submesh_model.drawcall_model_list)
             texture_markup_info_list = drawib_model.get_submesh_texture_markup_info_list(submesh_model)
-            if GlobalProterties.forbid_auto_texture_ini() or not texture_markup_info_list:
+            if GlobalProterties.forbid_auto_texture_ini():
+                texture_markup_info_list = []
+            if not texture_markup_info_list and not needs_switch:
                 continue
-            lines = []
-            uses_slot_fix = False
-            for texture_markup_info in texture_markup_info_list:
-                if texture_markup_info.mark_type != "Slot":
-                    continue
-                slot_fix_resource_name = self.SLOT_FIX_RESOURCE_NAME_DICT.get(texture_markup_info.mark_name)
-                if slot_fix_resource_name is not None:
-                    lines.append(slot_fix_resource_name + " = ref " + texture_markup_info.get_resource_name())
-                    uses_slot_fix = True
-                else:
-                    lines.append(texture_markup_info.mark_slot + " = " + texture_markup_info.get_resource_name())
-            if uses_slot_fix:
-                lines.append(r"run = CommandList\ZZMI\SetTextures")
-            if any(texture_markup_info.mark_type == "Hash" for texture_markup_info in texture_markup_info_list):
-                lines.append("run = CommandListSkinTexture")
-            # 骨骼合并统一延迟: 贴图之后重发这次绘制并换上物体常量
-            lines += self.merged_skeleton.face_draw_lines(drawib_model.draw_ib, submesh_model.match_first_index)
-            if not lines:
+            has_hash = any(texture.mark_type == "Hash" for texture in texture_markup_info_list)
+            bindings = self._texture_bindings(texture_markup_info_list, has_hash)
+            face_draw = self.merged_skeleton.face_draw_lines(drawib_model.draw_ib, submesh_model.match_first_index)
+            if not list(bindings.lines()) and not face_draw and not needs_switch:
                 continue
             section.append("[TextureOverride_" + drawib_model.get_submesh_texture_override_suffix(submesh_model) + "]")
             section.append("hash = " + drawib_model.draw_ib)
             section.append("match_first_index = " + str(submesh_model.match_first_index))
             if int(submesh_model.match_index_count) > 0:
                 section.append("match_index_count = " + str(submesh_model.match_index_count))
-            for line in lines:
+            texture_scope.begin(bindings)
+            texture_scope.begin_native(submesh_model.drawcall_model_list)
+            # 统一延迟开启时，重发原生绘制并换上物体常量。
+            for line in face_draw:
                 section.append(line)
+            texture_scope.finish(implicit_draw=True)
             section.new_line()
         ini_builder.append_section(section)
 
     def export(self):
+        texture_swaps = TextureSwapExport(self.blueprint_model)
         self.merged_skeleton.prepare_blend_buffers()
 
         TimerUtils.start_stage("缓冲文件生成")
@@ -477,7 +465,8 @@ class ExportZZMI(ExportUnity):
         self._integrate_object_swap_ini_hook(ini_builder)
         for drawib_model in self.drawib_model_list:
             if self.merged_skeleton.is_shape_keyed(drawib_model.draw_ib):
-                self.add_shape_keyed_texture_sections(ini_builder=ini_builder, drawib_model=drawib_model)
+                self.add_shape_keyed_texture_sections(ini_builder=ini_builder, drawib_model=drawib_model,
+                                                      texture_swaps=texture_swaps)
                 self.add_resource_texture_sections(ini_builder=ini_builder, drawib_model=drawib_model)
                 M_IniHelper.move_slot_style_textures(draw_ib_model=drawib_model)
                 GlobalKeyCountHelper.generated_mod_number = GlobalKeyCountHelper.generated_mod_number + 1
@@ -493,7 +482,8 @@ class ExportZZMI(ExportUnity):
             else:
                 self.add_unity_vs_texture_override_vlr_section(ini_builder=ini_builder, drawib_model=drawib_model)
                 self.add_unity_vs_texture_override_vb_sections(ini_builder=ini_builder, drawib_model=drawib_model)
-            self.add_unity_vs_texture_override_ib_sections(ini_builder=ini_builder, drawib_model=drawib_model)
+            self.add_unity_vs_texture_override_ib_sections(ini_builder=ini_builder, drawib_model=drawib_model,
+                                                          texture_swaps=texture_swaps)
             self.add_unity_vs_resource_vb_sections(ini_builder=ini_builder, drawib_model=drawib_model)
             self.add_resource_texture_sections(ini_builder=ini_builder, drawib_model=drawib_model)
             M_IniHelper.move_slot_style_textures(draw_ib_model=drawib_model)
@@ -507,6 +497,7 @@ class ExportZZMI(ExportUnity):
         M_IniHelper.add_branch_key_sections(ini_builder=ini_builder, key_name_mkey_dict=self.blueprint_model.keyname_mkey_dict)
         M_IniHelper.add_shapekey_ini_sections(ini_builder=ini_builder, drawib_drawibmodel_dict=drawib_drawibmodel_dict)
         M_IniHelperGUI.add_branch_mod_gui_section(ini_builder=ini_builder, key_name_mkey_dict=self.blueprint_model.keyname_mkey_dict)
+        texture_swaps.append_ini(ini_builder)
         ini_builder.save_to_file(os.path.join(GlobalConfig.path_generate_mod_folder(), GlobalConfig.get_workspace_name() + ".ini"))
         TimerUtils.end_stage("INI配置生成")
 

@@ -47,7 +47,7 @@ class ZZMITranslucency:
         }
         return resource
 
-    def _draw_lines(self, drawcall, offsets, diffuse_resource):
+    def draw_commands(self, drawcall, offsets, diffuse_resource):
         translucency = drawcall.translucency
         native_draw = drawcall.get_drawindexed_str(offsets)
         if not translucency:
@@ -99,24 +99,9 @@ class ZZMITranslucency:
         return lines
 
     def draw_lines(self, drawcalls, obj_name_draw_offset_dict=None, diffuse_resource=""):
-        if not any(getattr(drawcall, "translucency", None) for drawcall in drawcalls):
-            return M_IniHelper.get_drawindexed_str_list(drawcalls, obj_name_draw_offset_dict)
-        groups = {}
-        for drawcall in drawcalls:
-            groups.setdefault(drawcall.get_condition_str(), []).append(drawcall)
-        lines = []
-        for condition, group in groups.items():
-            indent = "  " if condition else ""
-            if condition:
-                lines.append("if " + condition)
-            for drawcall in group:
-                display_name = str(drawcall.obj_name or getattr(drawcall, "display_name", "") or "")
-                lines.append(indent + "; [mesh:" + display_name + "] [vertex_count:" + str(drawcall.vertex_count) + "]")
-                lines.extend(indent + line for line in self._draw_lines(drawcall, obj_name_draw_offset_dict, diffuse_resource))
-            if condition:
-                lines.append("endif")
-            lines.append("")
-        return lines
+        return M_IniHelper.format_draw_groups(
+            drawcalls, lambda draw: self.draw_commands(draw, obj_name_draw_offset_dict, diffuse_resource),
+        )
 
     def append_resources(self, ini_builder):
         section = M_IniSection(M_SectionType.ResourceTexture)

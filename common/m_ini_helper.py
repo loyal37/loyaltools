@@ -193,34 +193,9 @@ class M_IniHelper:
         Returns:
             list[str]: drawindexed 命令字符串列表
         """
-        # 传统的使用DrawIndexed方式调用这个
-        # 在输出之前，我们需要根据condition对obj_model进行分组
-        condition_str_obj_model_list_dict:dict[str,list[DrawCallModel]] = {}
-        for obj_model in ordered_draw_obj_model_list:
-            condition_str = obj_model.get_condition_str()
-
-            obj_model_list = condition_str_obj_model_list_dict.get(condition_str,[])
-            
-            obj_model_list.append(obj_model)
-            condition_str_obj_model_list_dict[condition_str] = obj_model_list
-        
-        drawindexed_str_list:list[str] = []
-        for condition_str, obj_model_list in condition_str_obj_model_list_dict.items():
-            if condition_str != "":
-                drawindexed_str_list.append("if " + condition_str)
-                for obj_model in obj_model_list:
-                    display_name = str(getattr(obj_model, 'obj_name', '') or getattr(obj_model, 'display_name', '') or '')
-                    drawindexed_str_list.append("  ; [mesh:" + display_name + "] [vertex_count:" + str(obj_model.vertex_count) + "]" )
-                    drawindexed_str_list.append("  " + obj_model.get_drawindexed_str(obj_name_draw_offset_dict))
-                drawindexed_str_list.append("endif")
-            else:
-                for obj_model in obj_model_list:
-                    display_name = str(getattr(obj_model, 'obj_name', '') or getattr(obj_model, 'display_name', '') or '')
-                    drawindexed_str_list.append("; [mesh:" + display_name + "] [vertex_count:" + str(obj_model.vertex_count) + "]" )
-                    drawindexed_str_list.append(obj_model.get_drawindexed_str(obj_name_draw_offset_dict))
-            drawindexed_str_list.append("")
-
-        return drawindexed_str_list
+        return cls.format_draw_groups(
+            ordered_draw_obj_model_list, lambda draw: [draw.get_drawindexed_str(obj_name_draw_offset_dict)],
+        )
     
     @classmethod
     def get_drawindexed_instanced_str_list(
@@ -228,34 +203,29 @@ class M_IniHelper:
         ordered_draw_obj_model_list: list[DrawCallModel],
         obj_name_draw_offset_dict: dict[str, int] | None = None,
     ) -> list[str]:
-        # 使用DrawIndexedInstanced方式调用这个
-        # 在输出之前，我们需要根据condition对obj_model进行分组
-        condition_str_obj_model_list_dict:dict[str,list[DrawCallModel]] = {}
-        for obj_model in ordered_draw_obj_model_list:
-            condition_str = obj_model.get_condition_str()
+        return cls.format_draw_groups(
+            ordered_draw_obj_model_list, lambda draw: [draw.get_drawindexed_instanced_str(obj_name_draw_offset_dict)],
+        )
 
-            obj_model_list = condition_str_obj_model_list_dict.get(condition_str,[])
-            
-            obj_model_list.append(obj_model)
-            condition_str_obj_model_list_dict[condition_str] = obj_model_list
-        
-        drawindexed_str_list:list[str] = []
-        for condition_str, obj_model_list in condition_str_obj_model_list_dict.items():
-            if condition_str != "":
-                drawindexed_str_list.append("if " + condition_str)
-                for obj_model in obj_model_list:
-                    display_name = str(getattr(obj_model, 'obj_name', '') or getattr(obj_model, 'display_name', '') or '')
-                    drawindexed_str_list.append("  ; [mesh:" + display_name + "] [vertex_count:" + str(obj_model.vertex_count) + "]" )
-                    drawindexed_str_list.append("  " + obj_model.get_drawindexed_instanced_str(obj_name_draw_offset_dict))
-                drawindexed_str_list.append("endif")
-            else:
-                for obj_model in obj_model_list:
-                    display_name = str(getattr(obj_model, 'obj_name', '') or getattr(obj_model, 'display_name', '') or '')
-                    drawindexed_str_list.append("; [mesh:" + display_name + "] [vertex_count:" + str(obj_model.vertex_count) + "]" )
-                    drawindexed_str_list.append("  " + obj_model.get_drawindexed_instanced_str(obj_name_draw_offset_dict))
-            drawindexed_str_list.append("")
+    @staticmethod
+    def format_draw_groups(drawcalls, render_draw, *, mesh_suffix=""):
+        groups = {}
+        for draw in drawcalls:
+            groups.setdefault(draw.get_condition_str(), []).append(draw)
 
-        return drawindexed_str_list
+        lines = []
+        for condition, group in groups.items():
+            indent = "  " if condition else ""
+            if condition:
+                lines.append("if " + condition)
+            for draw in group:
+                name = getattr(draw, "obj_name", "") or getattr(draw, "display_name", "") or ""
+                lines.append(f"{indent}; [mesh:{name}] [vertex_count:{draw.vertex_count}]{mesh_suffix}")
+                lines.extend(indent + line for line in render_draw(draw))
+            if condition:
+                lines.append("endif")
+            lines.append("")
+        return lines
 
     @classmethod
     def generate_hash_style_texture_ini(cls,ini_builder:M_IniBuilder,drawib_drawibmodel_dict:dict[str,DrawIBModel]):

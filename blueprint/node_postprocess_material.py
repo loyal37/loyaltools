@@ -987,12 +987,18 @@ class SSMTNode_PostProcess_Material(SSMTNode_PostProcess_Base):
     def _strip_generated_material_lines(self, lines):
         cleaned_lines = []
         inside_mesh_block = False
+        has_texture_swap = False
         skipping_material_switch_block = False
 
         for line in lines:
             if self.extract_mesh_name(line):
                 inside_mesh_block = True
+                has_texture_swap = "[texture_swap]" in line
                 skipping_material_switch_block = False
+                cleaned_lines.append(line)
+                continue
+
+            if has_texture_swap:
                 cleaned_lines.append(line)
                 continue
 
@@ -1024,7 +1030,8 @@ class SSMTNode_PostProcess_Material(SSMTNode_PostProcess_Base):
         texture_folder = os.path.join(config_path, "Texture")
         object_to_diffuse_swapkey = {}
 
-        mesh_lines_info_phase1 = [(i, self.extract_mesh_name(line)) for i, line in enumerate(lines) if self.extract_mesh_name(line)]
+        mesh_lines_info_phase1 = [(i, self.extract_mesh_name(line)) for i, line in enumerate(lines)
+                                  if "[texture_swap]" not in line and self.extract_mesh_name(line)]
         
         for insert_index, mesh_name in reversed(mesh_lines_info_phase1):
             obj = self.find_object_by_mesh_name(mesh_name)

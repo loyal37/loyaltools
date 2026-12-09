@@ -28,6 +28,7 @@ _NODE_TYPE_BLUEPRINT_NEST = 'SSMTNode_Blueprint_Nest'
 _NODE_TYPE_CROSS_IB = 'SSMTNode_CrossIB'
 _NODE_TYPE_MULTI_FILE_EXPORT = 'SSMTNode_MultiFile_Export'
 _NODE_TYPE_TRANSLUCENCY = 'SSMTNode_Translucency'
+_NODE_TYPE_TEXTURE_SWAP = 'SSMTNode_TextureSwap'
 
 _KNOWN_NODE_TYPES = {
     _NODE_TYPE_OBJECT_INFO,
@@ -212,6 +213,9 @@ class ProcessingChain:
             from .node_translucency import SSMTNode_Translucency
             return SSMTNode_Translucency.generate_signature(node)
 
+        elif node_type == 'TextureSwap':
+            return f"TextureSwap[{_get_node_unique_key(node)}]"
+
         elif node_type == 'ObjectSwap':
             params = []
             tree_name = node.id_data.name if hasattr(node, 'id_data') and node.id_data else ""
@@ -345,6 +349,10 @@ class ProcessingChain:
 
         obj_model.work_key_list = copy.deepcopy(self.shapekey_params)
         obj_model.translucency = copy.deepcopy(self.translucency)
+        obj_model.texture_swap_keys = tuple(
+            (node.id_data.name, node.name) for node in self.node_path
+            if node.bl_idname == _NODE_TYPE_TEXTURE_SWAP
+        )
 
         return obj_model
 

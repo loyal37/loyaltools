@@ -332,7 +332,7 @@ class GlobalConfig:
         return os.path.join(GlobalConfig.path_current_game_total_workspace_folder(), cls.get_workspace_name() + "\\")
     
     @classmethod
-    def path_generate_mod_folder(cls):
+    def path_generate_mod_folder(cls, create=True):
         # 如果用户勾选了使用指定文件夹，那就返回指定文件夹位置，否则返回我们的默认位置。
         # 但是这里有个问题就是SkipIB和VSCheck不会生成在指定位置。
         if GlobalProterties.use_specific_generate_mod_folder_path():
@@ -341,7 +341,7 @@ class GlobalConfig:
             # 确保用的时候直接拿到的就是已经存在的目录
             ssmt_generated_mod_folder_path = os.path.join(GlobalConfig.path_mods_folder(),"SSMTGeneratedMod\\")
             generate_mod_folder_path = os.path.join(ssmt_generated_mod_folder_path, cls.get_workspace_name() + "\\")
-            if not os.path.exists(generate_mod_folder_path):
+            if create and not os.path.exists(generate_mod_folder_path):
                 os.makedirs(generate_mod_folder_path)
             return generate_mod_folder_path
         else:
@@ -351,7 +351,7 @@ class GlobalConfig:
             if not workspace_folder_path:
                 return ""
             generate_mod_folder_path = os.path.join(workspace_folder_path, "GeneratedMod\\")
-            if not os.path.exists(generate_mod_folder_path):
+            if create and not os.path.exists(generate_mod_folder_path):
                 os.makedirs(generate_mod_folder_path)
             return generate_mod_folder_path
     

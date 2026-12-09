@@ -63,6 +63,7 @@ _MODULE_REGISTRY = [
     {"name": "node_preset", "required": True},
     {"name": "node_datatype", "required": False},
     {"name": "node_swap", "required": False},
+    {"name": "node_texture_swap", "required": False},
     {"name": "node_rename", "required": False},
     {"name": "node_swap_ini", "required": False},
     {"name": "node_swap_processor", "required": False},

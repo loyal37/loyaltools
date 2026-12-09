@@ -126,6 +126,11 @@ class ExportRoundExecutor:
 
     @staticmethod
     def export_with_ini(blueprint_model):
+        if GlobalConfig.logic_name not in (LogicName.EFMI, LogicName.ZZMI):
+            from .texture_swap_export import configured_texture_swaps
+
+            if next(configured_texture_swaps(blueprint_model), None) is not None:
+                raise ValueError("贴图切换节点目前接入了 EFMI 和 ZZMI 的 INI 导出。")
         # $active0..N 按本次 INI 里的 Mod 数编号；计数器是全局的，每个 INI 都要从 0 开始，
         # 否则同一个 Blender 会话里每导出一次就累加一次
         GlobalKeyCountHelper.initialize()

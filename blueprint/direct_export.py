@@ -10,7 +10,7 @@ from ..utils.log_utils import LOG
 from ..utils.timer_utils import TimerUtils
 from .direct_export_multifile import DirectMultiFileGenerator
 from .direct_export_shapekey import DirectShapeKeyGenerator
-from .export_helper import BlueprintExportHelper
+from .export_helper import BlueprintExportHelper, export_mesh_object_mode
 from .export_parallel import ExportRoundExecutor
 from .model import BluePrintModel
 from .preprocess import PreProcessHelper
@@ -531,8 +531,9 @@ class SSMT_OT_GenerateDirectModBlueprint(bpy.types.Operator):
 
             BlueprintExportHelper.set_runtime_blueprint_tree(tree)
 
-            session = DirectExportSession(context=context, tree=tree)
-            session.run()
+            with export_mesh_object_mode(context):
+                session = DirectExportSession(context=context, tree=tree)
+                session.run()
 
             self.report({'INFO'}, "Generate Mod Direct Success!")
             return {'FINISHED'}

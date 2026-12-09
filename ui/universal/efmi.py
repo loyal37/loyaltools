@@ -5,6 +5,7 @@ from dataclasses import dataclass,field
 from ...common.global_config import GlobalConfig
 from ...common.global_properties import GlobalProterties
 from ...blueprint.export_helper import BlueprintExportHelper
+from ...blueprint.texture_swap_export import TextureBindings, TextureSwapExport
 
 from ...common.buffer_export_helper import BufferExportHelper
 from ...common.global_key_count_helper import GlobalKeyCountHelper
@@ -30,7 +31,7 @@ from ...common.efmi_merged_texture import (
     copy_merged_auto_textures,
     resolve_merged_auto_textures,
 )
-from ...efmi_extract.migoto_io.migoto_model.types import DXGI_FORMAT
+from ...common.texture_filter_ini import append_dhash_filters, iter_dhash_bindings
 from ...common.efmi_physics_export import (
     atomic_ini_target,
     base_bone_mask,
@@ -62,11 +63,7 @@ _INTERFACE_TEXTURE_ROLES = {
     "LightMap": "LightMap",
     "NormalMap": "NormalMap",
 }
-_DHASH_TEXTURE_ROLES = {
-    "DiffuseMap": "Diffuse",
-    "LightMap": "Light",
-    "NormalMap": "Normal",
-}
+_OVERRIDE_TEXTURES = r"run = CommandList\EFMIv1\OverrideTextures"
 
 
 @dataclass
@@ -577,7 +574,10 @@ class ExportEFMI:
 
         return grouped
 
-    def _generate_cross_ib_block_for_source(self, source_identifier, drawcall_model_list, source_ib_key=None, target_ib_key=None):
+    def _generate_cross_ib_block_for_source(
+        self, source_identifier, drawcall_model_list, source_ib_key=None, target_ib_key=None, format_draws=None,
+    ):
+        format_draws = format_draws or M_IniHelper.get_drawindexed_instanced_str_list
         lines = []
 
         cross_ib_drawcalls, non_cross_ib_drawcalls = self._split_drawcalls_by_cross_ib(
@@ -598,13 +598,13 @@ class ExportEFMI:
             lines.append(";跨 iB 区域")
             self._append_cross_ib_source_branches(
                 lines, vb_condition, source_identifier,
-                M_IniHelper.get_drawindexed_instanced_str_list(objects),
+                format_draws(objects),
             )
 
         lines.append(";不需要跨 Ib 的物体引用")
 
         if non_cross_ib_drawcalls:
-            drawindexed_str_list = M_IniHelper.get_drawindexed_instanced_str_list(non_cross_ib_drawcalls)
+            drawindexed_str_list = format_draws(non_cross_ib_drawcalls)
             for drawindexed_str in drawindexed_str_list:
                 if drawindexed_str.strip():
                     lines.append(drawindexed_str)
@@ -1657,11 +1657,16 @@ class ExportEFMI:
     def _append_texture_binding_lines(
         self, section, texture_markup_info_list, indent="", component_id=None
     ):
+        for line in self._texture_bindings(texture_markup_info_list, component_id).lines():
+            section.append(indent + line)
+
+    def _texture_bindings(self, textures, component_id=None):
+        textures = tuple(textures)
+        bindings = TextureBindings(has_hash_overrides=any(getattr(texture, "mark_type", "") == "Hash" for texture in textures))
         if GlobalProterties.use_dhash_texture():
-            self._append_dhash_texture_bindings(
-                section, texture_markup_info_list, component_id, indent
-            )
-            return
+            for texture, name in iter_dhash_bindings(self.dhash_texture_filters, textures, component_id):
+                bindings.bind(texture.mark_name, f"ps-t[{name}]", texture.get_resource_name())
+            return bindings
         # RabbitFX 和 EFMITTL 接口只接管这三种贴图，其余贴图仍写固定槽位。
         if GlobalProterties.use_efmittl_slot():
             interface = "EFMITTL"
@@ -1671,20 +1676,18 @@ class ExportEFMI:
             interface = ""
         if interface:
             role_count = 0
-            for texture_info in texture_markup_info_list:
+            for texture_info in textures:
                 if getattr(texture_info, "mark_type", "") != "Slot":
                     continue
                 role = _INTERFACE_TEXTURE_ROLES.get(texture_info.mark_name)
                 if role:
-                    section.append(
-                        indent + "Resource\\" + interface + "\\" + role
-                        + " = ref " + texture_info.get_resource_name()
-                    )
+                    bindings.bind(texture_info.mark_name, f"Resource\\{interface}\\{role}", texture_info.get_resource_name())
                     role_count += 1
-            # RabbitFX 一直无条件调用；EFMITTL 没有这三种贴图时不调用。
-            if role_count or interface == "RabbitFx":
-                section.append(indent + "run = CommandList\\" + interface + "\\SetTextures")
-            for texture_info in texture_markup_info_list:
+            # RabbitFX 一直无条件调用；EFMITTL 需要已有标记或显式切换的贴图。
+            bindings.add_driver(f"run = CommandList\\{interface}\\SetTextures",
+                                {mark: f"Resource\\{interface}\\{role}" for mark, role in _INTERFACE_TEXTURE_ROLES.items()},
+                                enabled_in_template=bool(role_count) or interface == "RabbitFx")
+            for texture_info in textures:
                 if getattr(texture_info, "mark_type", "") != "Slot":
                     continue
                 if texture_info.mark_name in _INTERFACE_TEXTURE_ROLES:
@@ -1693,57 +1696,16 @@ class ExportEFMI:
                 if slot and not slot.lower().startswith("ps-t"):
                     number = re.search(r"\d+", slot)
                     slot = "ps-t" + (number.group() if number else slot)
-                section.append(indent + slot + " = " + texture_info.get_resource_name())
+                bindings.bind(texture_info.mark_name, slot, texture_info.get_resource_name(), by_ref=False)
         else:
-            for texture_info in texture_markup_info_list:
+            for texture_info in textures:
                 if getattr(texture_info, "mark_type", "") != "Slot":
                     continue
-                section.append(
-                    indent + texture_info.mark_slot + " = " + texture_info.get_resource_name()
-                )
-
-    def _append_dhash_texture_bindings(self, section, textures, component_id, indent):
-        for texture_info in textures:
-            if getattr(texture_info, "mark_type", "") != "Slot":
-                continue
-            if component_id is None:
-                raise ValueError("dHash 贴图缺少组件编号。")
-            dhash = str(getattr(texture_info, "source_dhash", "") or "").strip().lower()
-            format_name = str(getattr(texture_info, "source_format", "") or "").strip().upper()
-            format_name = format_name.removeprefix("DXGI_FORMAT_")
-            if not re.fullmatch(r"[0-9a-f]{16}", dhash) or (
-                "DXGI_FORMAT_" + format_name not in DXGI_FORMAT.__members__ or format_name == "UNKNOWN"
-            ):
-                raise ValueError(
-                    "Component" + str(component_id) + " 的贴图 " + texture_info.mark_filename
-                    + " 缺少有效的原图 dHash/格式。请使用带 dHash 的抓帧重新提取并标记贴图，"
-                    "或关闭 dHash纹理。"
-                )
-            role = _DHASH_TEXTURE_ROLES.get(texture_info.mark_name, texture_info.mark_name)
-            if not re.fullmatch(r"[A-Za-z0-9_]+", role):
-                raise ValueError("dHash 贴图标记名称无效: " + str(role))
-            filter_name = "Filter_Component" + str(component_id) + "_" + role
-            filter_key = filter_name.lower()
-            definition = (filter_name, format_name, dhash)
-            previous = self.dhash_texture_filters.get(filter_key)
-            if previous is not None:
-                if previous[1:] != definition[1:]:
-                    raise ValueError(filter_name + " 对应多张不同原图，请使用不同的贴图标记名称。")
-                filter_name = previous[0]
-            else:
-                self.dhash_texture_filters[filter_key] = definition
-            section.append(
-                indent + "ps-t[" + filter_name + "] = ref " + texture_info.get_resource_name()
-            )
+                bindings.bind(texture_info.mark_name, texture_info.mark_slot, texture_info.get_resource_name(), by_ref=False)
+        return bindings
 
     def _append_dhash_texture_filters(self, ini_builder):
-        filters = M_IniSection(M_SectionType.ResourceTexture)
-        for name, format_name, dhash in self.dhash_texture_filters.values():
-            filters.append("[" + name + "]")
-            filters.append("match_format = " + format_name)
-            filters.append("match_dhash = " + dhash)
-            filters.new_line()
-        ini_builder.append_section(filters)
+        append_dhash_filters(ini_builder, self.dhash_texture_filters)
 
     def _get_merged_profile_texture_binding_list(self, component):
         '''解析没有自定义 SubMesh 的 profile 组件自动贴图。'''
@@ -1948,43 +1910,28 @@ class ExportEFMI:
         self.merged_translucent_draw_names.append(drawcall.obj_name)
         return lines
 
-    def _append_merged_draw_lines(self, section, drawcalls, diffuse_resource=""):
-        if not any(drawcall.translucency for drawcall in drawcalls):
-            for line in M_IniHelper.get_drawindexed_str_list(drawcalls):
-                section.append(line)
-            return
+    def _append_merged_draw_lines(self, section, drawcalls, diffuse_resource="", texture_scope=None, tail_bindings=()):
+        def render_draw(drawcall):
+            if drawcall.translucency:
+                return self._get_merged_translucent_draw_lines(drawcall, diffuse_resource)
+            return [drawcall.get_drawindexed_str()]
 
-        # 与 M_IniHelper.get_drawindexed_str_list 相同的条件分组，只把半透明的绘制换成 EFMI TTL 调用。
-        condition_drawcalls = {}
-        for drawcall in drawcalls:
-            condition_drawcalls.setdefault(drawcall.get_condition_str(), []).append(drawcall)
-        for condition_str, condition_group in condition_drawcalls.items():
-            indent = "  " if condition_str else ""
-            if condition_str:
-                section.append("if " + condition_str)
-            for drawcall in condition_group:
-                display_name = str(drawcall.obj_name or getattr(drawcall, "display_name", "") or "")
-                section.append(
-                    indent + "; [mesh:" + display_name + "] [vertex_count:"
-                    + str(drawcall.vertex_count) + "]"
-                )
-                if drawcall.translucency:
-                    draw_lines = self._get_merged_translucent_draw_lines(
-                        drawcall, diffuse_resource
-                    )
-                else:
-                    draw_lines = [drawcall.get_drawindexed_str()]
-                for line in draw_lines:
-                    section.append(indent + line)
-            if condition_str:
-                section.append("endif")
-            section.append("")
+        if texture_scope is not None:
+            texture_scope.append_draws(drawcalls, render_draw, tail_bindings=tail_bindings)
+        else:
+            if any(draw.translucency for draw in drawcalls):
+                lines = M_IniHelper.format_draw_groups(drawcalls, render_draw)
+            else:
+                lines = M_IniHelper.get_drawindexed_str_list(drawcalls)
+            for line in lines:
+                section.append(line)
 
     def _append_merged_incoming_cross_ib_draws(
         self,
         section,
         target_key,
         diffuse_resource="",
+        texture_scope=None,
     ):
         for source_key in self.cross_ib_target_info.get(target_key, []):
             source_submesh = self._find_source_submesh_by_ib_key(source_key)
@@ -2003,13 +1950,16 @@ class ExportEFMI:
                 + " -> "
                 + target_key
             )
-            self._append_merged_buffer_bindings(section, source_submesh)
+            bindings = []
+            self._append_merged_buffer_bindings(bindings, source_submesh)
+            for line in bindings:
+                section.append(line)
             # 骨骼合并跨 IB 只替换几何。目标组件在本 CommandList
             # 前面已经完成贴图绑定；这里不写任何贴图行即可自然沿用，
             # 也避免重复生成目标贴图或错误恢复源 IB 贴图。
             # 半透明遮罩因此也用目标组件的漫射贴图。
             self._append_merged_draw_lines(
-                section, incoming_drawcalls, diffuse_resource
+                section, incoming_drawcalls, diffuse_resource, texture_scope, bindings,
             )
 
     @staticmethod
@@ -2048,6 +1998,7 @@ class ExportEFMI:
 
     def _generate_merged_skeleton_ini_file(self):
         self.dhash_texture_filters = {}
+        texture_swaps = TextureSwapExport(self.blueprint_model)
         use_dhash = GlobalProterties.use_dhash_texture() and not GlobalProterties.forbid_auto_texture_ini()
         profile = self.merged_skeleton_profile
         if profile is None:
@@ -2205,34 +2156,44 @@ class ExportEFMI:
         for component in active_components:
             component_id = component["component_id"]
             submesh = submesh_by_unique.get(component["unique_str"])
+            texture_scope = texture_swaps.section(command_lists, component["ib_hash"])
             command_lists.append("[CommandList_Draw_Component" + str(component_id) + "]")
             if use_dhash:
                 command_lists.append("run = SnapshotInitialTextures")
-            command_lists.append("run = CommandList\\EFMIv1\\OverrideTextures")
+            capture_index = len(command_lists.SectionLineList)
+            command_lists.append(_OVERRIDE_TEXTURES)
+            scope_options = dict(has_snapshot=use_dhash, capture_index=capture_index, rebind_prefix=(_OVERRIDE_TEXTURES,),
+                                 template_sets_active0=bool(submesh is not None and self.blueprint_model.keyname_mkey_dict
+                                                            and draw_ib_active_index_dict.get(submesh.match_draw_ib, 0) == 0))
             if component["cpu_posed"]:
                 cpu_texture_bindings = self._get_merged_profile_texture_binding_list(
                     component
                 )
-                self._append_texture_binding_lines(
-                    command_lists, cpu_texture_bindings, component_id=component_id
-                )
+                texture_scope.begin(self._texture_bindings(cpu_texture_bindings, component_id), **scope_options)
+                texture_scope.begin_native([
+                    draw for draw in self.blueprint_model.ordered_draw_obj_data_model_list
+                    if draw.get_unique_str() == component["unique_str"]
+                ])
                 command_lists.append(
                     "; CPU posed/游戏原网格：不绑定导出的 IB/VB，使用游戏原始绘制"
                 )
                 command_lists.append("drawindexed = INDEX_COUNT, FIRST_INDEX, 0")
-                if use_dhash:
-                    command_lists.append("run = RestoreInitialTextures")
+                texture_scope.finish()
                 command_lists.new_line()
                 continue
             current_key = "indexcount_" + str(component["index_count"])
             diffuse_resource = ""
             if submesh is not None:
-                self._append_merged_buffer_bindings(command_lists, submesh)
-                self._append_merged_slot_texture_bindings(
-                    command_lists,
-                    submesh,
-                    drawib_drawibmodel_dict.get(submesh.match_draw_ib),
-                )
+                own_bindings = []
+                self._append_merged_buffer_bindings(own_bindings, submesh)
+                for line in own_bindings:
+                    command_lists.append(line)
+                drawib_model = drawib_drawibmodel_dict.get(submesh.match_draw_ib)
+                bindings = TextureBindings()
+                if drawib_model is not None and not GlobalProterties.forbid_auto_texture_ini():
+                    textures = self._get_merged_texture_binding_list(submesh, drawib_model)
+                    bindings = self._texture_bindings(textures, component_id)
+                texture_scope.begin(bindings, **scope_options)
                 diffuse_resource = self._get_merged_diffuse_resource_name(
                     submesh,
                     drawib_drawibmodel_dict.get(submesh.match_draw_ib),
@@ -2245,20 +2206,20 @@ class ExportEFMI:
                     )
                 else:
                     own_drawcalls = submesh.drawcall_model_list
-                self._append_merged_draw_lines(
-                    command_lists, own_drawcalls, diffuse_resource
-                )
+                self._append_merged_draw_lines(command_lists, own_drawcalls, diffuse_resource,
+                                               texture_scope if texture_swaps else None, own_bindings)
             else:
                 command_lists.append(
                     "; 蓝图中已删除该 GPU 组件：仅提供合并骨骼，不绑定或绘制网格"
                 )
+                texture_scope.begin(TextureBindings(), **scope_options)
             self._append_merged_incoming_cross_ib_draws(
                 command_lists,
                 current_key,
                 diffuse_resource,
+                texture_scope if texture_swaps else None,
             )
-            if use_dhash:
-                command_lists.append("run = RestoreInitialTextures")
+            texture_scope.finish()
             command_lists.new_line()
 
         if self.merged_translucent_draw_names:
@@ -2610,6 +2571,7 @@ class ExportEFMI:
             GlobalConfig.path_generate_mod_folder(),
             GlobalConfig.get_workspace_name() + ".ini",
         )
+        texture_swaps.append_ini(ini_builder)
         runtime = getattr(self, "efmi_physics_runtime", None)
         if runtime:
             # Append generated sections to the builder so its content hash also
@@ -2638,6 +2600,7 @@ class ExportEFMI:
         if self.merged_skeleton_mode:
             return self._generate_merged_skeleton_ini_file()
 
+        texture_swaps = TextureSwapExport(self.blueprint_model)
         ini_builder = M_IniBuilder()
         drawib_drawibmodel_dict = {
             drawib_model.draw_ib: drawib_model
@@ -2695,7 +2658,8 @@ class ExportEFMI:
 
             if use_dhash:
                 texture_override_ib_section.append("run = SnapshotInitialTextures")
-            texture_override_ib_section.append("run = CommandList\\EFMIv1\\OverrideTextures")
+            capture_index = len(texture_override_ib_section.SectionLineList)
+            texture_override_ib_section.append(_OVERRIDE_TEXTURES)
 
             ib_resource_name = "Resource_" + submesh_model.unique_str.replace("-","_") + "_Index"
             texture_override_ib_section.append("ib = " + ib_resource_name)
@@ -2708,11 +2672,23 @@ class ExportEFMI:
             unique_str = submesh_model.unique_str
             texture_override_ib_section.append("vb3 = Resource_" + unique_str.replace('-', '_') + "_Position")
 
+            bindings = TextureBindings()
             if not GlobalProterties.forbid_auto_texture_ini() and drawib_model is not None:
                 texture_markup_info_list = drawib_model.get_submesh_texture_markup_info_list(submesh_model)
-                self._append_texture_binding_lines(
-                    texture_override_ib_section, texture_markup_info_list, component_id=component_id
-                )
+                bindings = self._texture_bindings(texture_markup_info_list, component_id)
+
+            texture_scope = texture_swaps.section(texture_override_ib_section, submesh_model.match_draw_ib)
+            texture_scope.begin(bindings, has_snapshot=use_dhash, capture_index=capture_index,
+                                rebind_prefix=(_OVERRIDE_TEXTURES,),
+                                template_sets_active0=bool(self.blueprint_model.keyname_mkey_dict and active_index == 0))
+
+            def render_draw(draw):
+                return [draw.get_drawindexed_instanced_str()]
+
+            def format_draws(drawcalls):
+                if texture_swaps:
+                    return texture_scope.draw_lines(drawcalls, render_draw)
+                return M_IniHelper.get_drawindexed_instanced_str_list(drawcalls)
 
             is_both_source_and_target = is_source_ib and is_target_ib and self.has_cross_ib
 
@@ -2735,7 +2711,7 @@ class ExportEFMI:
                     source_branch_lines = []
                     self._append_cross_ib_source_branches(
                         source_branch_lines, vb_condition, current_identifier,
-                        M_IniHelper.get_drawindexed_instanced_str_list(objects),
+                        format_draws(objects),
                     )
                     for source_branch_line in source_branch_lines:
                         texture_override_ib_section.append(source_branch_line)
@@ -2743,14 +2719,14 @@ class ExportEFMI:
                 texture_override_ib_section.append(";不需要跨 Ib 的物体引用")
 
                 if non_cross_ib_drawcalls:
-                    drawindexed_str_list = M_IniHelper.get_drawindexed_instanced_str_list(non_cross_ib_drawcalls)
+                    drawindexed_str_list = format_draws(non_cross_ib_drawcalls)
                     for drawindexed_str in drawindexed_str_list:
                         if drawindexed_str.strip():
                             texture_override_ib_section.append(drawindexed_str)
 
                 if is_target_ib and source_ib_list_for_target:
                     self._append_target_cross_ib_blocks(
-                        texture_override_ib_section, source_ib_list_for_target, current_ib_key
+                        texture_override_ib_section, source_ib_list_for_target, current_ib_key, format_draws,
                     )
 
                 texture_override_ib_section.append("")
@@ -2764,7 +2740,7 @@ class ExportEFMI:
                 target_ib_key = target_ib_keys[0] if target_ib_keys else None
                 cross_ib_lines = self._generate_cross_ib_block_for_source(
                     current_identifier, submesh_model.drawcall_model_list,
-                    source_ib_key=current_ib_key, target_ib_key=target_ib_key
+                    source_ib_key=current_ib_key, target_ib_key=target_ib_key, format_draws=format_draws,
                 )
                 for line in cross_ib_lines:
                     texture_override_ib_section.append(line)
@@ -2772,13 +2748,13 @@ class ExportEFMI:
             elif is_target_ib and self.has_cross_ib and source_ib_list_for_target:
                 all_target_drawcalls = submesh_model.drawcall_model_list
                 if all_target_drawcalls:
-                    drawindexed_str_list = M_IniHelper.get_drawindexed_instanced_str_list(all_target_drawcalls)
+                    drawindexed_str_list = format_draws(all_target_drawcalls)
                     for drawindexed_str in drawindexed_str_list:
                         if drawindexed_str.strip():
                             texture_override_ib_section.append(drawindexed_str)
 
                 self._append_target_cross_ib_blocks(
-                    texture_override_ib_section, source_ib_list_for_target, current_ib_key
+                    texture_override_ib_section, source_ib_list_for_target, current_ib_key, format_draws,
                 )
 
                 texture_override_ib_section.append("")
@@ -2787,17 +2763,18 @@ class ExportEFMI:
                 texture_override_ib_section.append("post vs-t0 = null")
                 texture_override_ib_section.append("post cs-t2 = null")
 
+            elif texture_swaps:
+                texture_scope.append_draws(submesh_model.drawcall_model_list, render_draw)
             else:
-                for draw_line in M_IniHelper.get_drawindexed_instanced_str_list(submesh_model.drawcall_model_list):
+                for draw_line in format_draws(submesh_model.drawcall_model_list):
                     texture_override_ib_section.append(draw_line)
 
+            texture_scope.finish()
             if len(self.blueprint_model.keyname_mkey_dict.keys()) != 0:
                 texture_override_ib_section.append("$active" + str(active_index) + " = 1")
                 if GlobalProterties.generate_branch_mod_gui():
                     texture_override_ib_section.append("$ActiveCharacter = 1")
 
-            if use_dhash:
-                texture_override_ib_section.append("run = RestoreInitialTextures")
             texture_override_ib_section.new_line()
 
         ini_builder.append_section(texture_override_ib_section)
@@ -2854,13 +2831,15 @@ class ExportEFMI:
             key_name_mkey_dict=self.blueprint_model.keyname_mkey_dict,
         )
 
+        texture_swaps.append_ini(ini_builder)
         ini_filepath = os.path.join(GlobalConfig.path_generate_mod_folder(), GlobalConfig.get_workspace_name() + ".ini")
         ini_builder.save_to_file(ini_filepath)
 
         if self.has_cross_ib:
             self._copy_cross_ib_hlsl_files()
 
-    def _append_target_cross_ib_blocks(self, section, source_ib_list_for_target, current_ib_key):
+    def _append_target_cross_ib_blocks(self, section, source_ib_list_for_target, current_ib_key, format_draws=None):
+        format_draws = format_draws or M_IniHelper.get_drawindexed_instanced_str_list
         for source_ib_key in source_ib_list_for_target:
             if self.cross_ib_match_mode == 'INDEX_COUNT':
                 source_identifier = source_ib_key.replace('indexcount_', '') if source_ib_key.startswith('indexcount_') else source_ib_key.split("_")[0]
@@ -2915,7 +2894,7 @@ class ExportEFMI:
 
                 section.append(";所有需要跨 Ib 的物体引用")
 
-                drawindexed_str_list = M_IniHelper.get_drawindexed_instanced_str_list(objects)
+                drawindexed_str_list = format_draws(objects)
                 for drawindexed_str in drawindexed_str_list:
                     if drawindexed_str.strip():
                         section.append(drawindexed_str)

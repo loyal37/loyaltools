@@ -343,8 +343,9 @@ class PreProcessCache:
             if hasattr(mesh, 'color_attributes'):
                 for color_attr in mesh.color_attributes:
                     hasher.update(color_attr.name.encode('utf-8'))
-                    if n_loops > 0:
-                        color_data = numpy.empty(n_loops * 4, dtype=numpy.float32)
+                    color_count = len(color_attr.data)
+                    if color_count:
+                        color_data = numpy.empty(color_count * 4, dtype=numpy.float32)
                         color_attr.data.foreach_get('color', color_data)
                         hasher.update(color_data.tobytes())
 

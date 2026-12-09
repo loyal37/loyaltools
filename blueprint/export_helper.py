@@ -1,8 +1,41 @@
+from contextlib import contextmanager
+
 import bpy
 
 from ..common.global_config import GlobalConfig
 from ..common.m_key import M_Key
 from ..common.object_prefix_helper import ObjectPrefixHelper
+
+
+@contextmanager
+def export_mesh_object_mode(context):
+    """Flush live mesh edits for export and return to the same multi-object edit session."""
+    if context.mode != 'EDIT_MESH':
+        yield
+        return
+
+    objects = context.view_layer.objects
+    active_name = objects.active.name
+    editing = [obj.name for obj in context.objects_in_mode]
+    selected_others = {obj.name for obj in context.selected_objects}.difference(editing)
+    # UV layers on an edit mesh expose zero RNA values even after update_from_editmode().
+    bpy.ops.object.mode_set(mode='OBJECT')
+    try:
+        yield
+    finally:
+        if context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        for obj in context.selected_objects:
+            obj.select_set(False)
+        members = [objects[name] for name in editing if name in objects]
+        for obj in members:
+            obj.select_set(True)
+        if members:
+            objects.active = objects.get(active_name) or members[0]
+            bpy.ops.object.mode_set(mode='EDIT')
+        for name in selected_others:
+            if name in objects:
+                objects[name].select_set(True)
 
 
 def _get_node_unique_key(node) -> str:
